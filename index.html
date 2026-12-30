@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="Personal Secretary">
-  <meta name="app-version" content="71.1">
+  <meta name="app-version" content="72.0">
   <meta name="description" content="個人生活管理：待辦、習慣、訂閱、日誌、旅遊、汽車保養、寵物支出、月報表，以及陪你完成今日習慣的 Money 養成。">
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="apple-touch-icon" href="./icon.svg">
@@ -907,38 +907,56 @@
     const done=due.filter(h=>habitPercent(h.id,today())>=100);
     return {due,done,allDone:due.length>0&&done.length===due.length};
   }
-  function moneyClaimXp(base,label){
+  function moneyClaimXp(base,label,date){
     const pet=ensureMoneyPet(),fx=moneyEffects();
     const gained=Math.max(1,Math.round(base*(1+fx.xpPercent/100)));
     pet.totalXp+=gained;
-    pet.history.unshift({date:today(),label,xp:gained,at:Date.now()});
+    pet.history.unshift({date:date||today(),label,xp:gained,at:Date.now()});
     pet.history=pet.history.slice(0,120);
     return gained;
   }
-  // 只結算「今天」完成的習慣：補登過去日期不會刷經驗，同一習慣同一天只給一次。
+  // 結算所有已完成習慣的經驗：包含補登過去日期；同一習慣同一天只給一次，未來日期不結算。
+  function moneyDateState(date){
+    const due=data.habits.filter(h=>habitDue(h,date));
+    const done=due.filter(h=>habitPercent(h.id,date)>=100);
+    return {due,done,allDone:due.length>0&&done.length===due.length};
+  }
+  function moneyStreakAt(date){
+    const pet=ensureMoneyPet(),days=new Set(pet.growthDays);
+    const cursor=new Date(date+'T12:00:00');let streak=0;
+    while(days.has(dateKey(cursor))){streak++;cursor.setDate(cursor.getDate()-1);}
+    return streak;
+  }
   function syncMoneyRewards(){
-    const pet=ensureMoneyPet(),date=today(),state=moneyTodayState(),fx=moneyEffects();
-    if(!state.done.length)return null;
+    const pet=ensureMoneyPet(),fx=moneyEffects(),now=today();
+    const dates=[...new Set(data.habitLogs.filter(l=>l.date&&l.date<=now&&Number(l.progress??100)>=100).map(l=>l.date))].sort();
+    if(!dates.length)return null;
     const before=moneyLevelInfo(pet.totalXp).level;
     let gained=0;const labels=[];
-    if(!pet.claimed[date+':first']){
-      pet.claimed[date+':first']=true;
-      if(!pet.growthDays.includes(date))pet.growthDays.push(date);
-      const streak=moneyStreak();
-      const base=20+fx.firstBonus+(streak>=3?fx.streakBonus:0);
-      gained+=moneyClaimXp(base,'每日首勝 · Money 成長了');labels.push('每日首勝');
+    for(const date of dates){
+      const state=moneyDateState(date);
+      if(!state.done.length)continue;
+      const past=date!==now,tag=past?'（'+date.slice(5).replace('-','/')+'）':'';
+      if(!pet.claimed[date+':first']){
+        pet.claimed[date+':first']=true;
+        if(!pet.growthDays.includes(date))pet.growthDays.push(date);
+        const streak=moneyStreakAt(date);
+        const base=20+fx.firstBonus+(streak>=3?fx.streakBonus:0);
+        gained+=moneyClaimXp(base,(past?'補登首勝':'每日首勝')+' · Money 成長了'+tag,date);labels.push('首勝'+tag);
+      }
+      for(const habit of state.done){
+        const key=date+':habit:'+habit.id;
+        if(pet.claimed[key])continue;
+        pet.claimed[key]=true;
+        gained+=moneyClaimXp(15+fx.habitBonus,(past?'補登完成':'完成')+'習慣「'+(habit.name||'今日習慣')+'」'+tag,date);
+        labels.push((habit.name||'今日習慣')+tag);
+      }
+      if(state.allDone&&!pet.claimed[date+':all']){
+        pet.claimed[date+':all']=true;
+        gained+=moneyClaimXp(25+fx.allBonus,(past?'補登全清':'今日習慣全清')+tag,date);labels.push('全清獎勵'+tag);
+      }
     }
-    for(const habit of state.done){
-      const key=date+':habit:'+habit.id;
-      if(pet.claimed[key])continue;
-      pet.claimed[key]=true;
-      gained+=moneyClaimXp(15+fx.habitBonus,'完成習慣「'+(habit.name||'今日習慣')+'」');
-      labels.push(habit.name||'今日習慣');
-    }
-    if(state.allDone&&!pet.claimed[date+':all']){
-      pet.claimed[date+':all']=true;
-      gained+=moneyClaimXp(25+fx.allBonus,'今日習慣全清');labels.push('全清獎勵');
-    }
+    pet.growthDays.sort();
     if(!gained)return null;
     const after=moneyLevelInfo(pet.totalXp).level;
     pendingMoneyCelebration={gained,labels,leveledUp:after>before,level:after,points:moneySkillPoints()};
@@ -1654,7 +1672,7 @@
   function subscriptionDetail(){const sub=data.subscriptions.find(x=>x.id===selectedSubscriptionId);if(!sub)return `<div class="section-head"><h2>訂閱詳情</h2></div><div class="card">${empty('找不到這項訂閱，可能已刪除。')}</div>`;const b=billingDates(sub);const cycle=({day:'每日',week:'每週',month:'每月',quarter:'每季',year:'每年'})[sub.billingCycle]||'每月';return `<div class="card subscription-detail-head"><div class="subscription-symbol">${escapeHTML((sub.name||'訂').trim().slice(0,1))}</div><h2>${escapeHTML(sub.name)}</h2><div class="subscription-detail-price">${subMoney(sub.price,sub.currency)}</div><span class="pill">${b.ended?'已結束':'訂閱中'} · ${cycle}</span></div><section class="card"><h3>扣款週期時間軸</h3>${billingFlow(sub)}<div class="footnote">依訂閱起始日與週期推算，實際扣款時間以服務商帳單為準。</div></section><section class="card"><h3>訂閱詳情</h3><div class="subscription-info"><span>扣款週期</span><strong>${cycle}</strong><span>訂閱起始日</span><strong>${escapeHTML(sub.startDate||'未設定')}</strong><span>本期訂閱終止日（自動計算）</span><strong>${escapeHTML(b.autoEnd)}</strong><span>實際取消／停訂日期</span><strong>${escapeHTML(sub.endDate||'未設定，持續續訂')}</strong><span>本期開始日</span><strong>${escapeHTML(b.periodStart)}</strong><span>本期到期日</span><strong>${escapeHTML(b.periodEnd)}</strong><span>前次扣款日</span><strong>${escapeHTML(b.prev||'尚無')}</strong><span>下次扣款日（本期終止日）</span><strong>${escapeHTML(b.next||'無下次扣款')}</strong><span>扣款提醒</span><strong>${sub.reminderEnabled?'開啟（前景提醒）':'未開啟'}</strong></div>${sub.note?`<div class="subscription-note"><strong>備註</strong><p>${escapeHTML(sub.note)}</p></div>`:''}</section><div class="row" style="justify-content:flex-end;gap:10px"><button class="btn" data-action="edit-sub" data-id="${escapeHTML(sub.id)}">編輯</button><button class="btn danger" data-action="delete-sub" data-id="${escapeHTML(sub.id)}">刪除</button></div><p class="footnote">扣款日期依起始日及扣款週期推算；實際請依服務商帳單為準。</p>`;}
 
   function editSubscription(item=null){const fullField=(...args)=>field(...args).replace('<div class="field ', '<div class="field full ');const opts=(name,options,value)=>`<div class="field"><label>${name==='currency'?'幣別':'扣款週期'}</label><select name="${name}">${options.map(([v,t])=>`<option value="${v}" ${v===value?'selected':''}>${t}</option>`).join('')}</select></div>`;modalForm(item?'編輯訂閱':'新增訂閱',field('服務名稱','name','例如：影音平台','text',item?.name||'')+field('價格','price','','number',item?String(item.price??''):'')+opts('currency',[['TWD','台幣 TWD'],['USD','美金 USD'],['JPY','日幣 JPY']],item?.currency||'TWD')+opts('billingCycle',[['day','日'],['week','週'],['month','月'],['quarter','季'],['year','年']],item?.billingCycle||'year')+fullField('訂閱起始日期','startDate','','date',item?.startDate||today()) +`<div class="field full"><label>本期訂閱終止日期（依週期自動計算）</label><input id="subAutoEnd" type="date" readonly><div class="subtle">本期終止日期即顯示的下次扣款日期；如會自動續訂，日期會依當前週期更新。</div></div>`+fullField('實際取消／停訂日期（選填）','endDate','','date',item?.endDate||'')+`<div class="field full subtle">未填終止日期表示持續續訂；每期到期日與本期終止日由起始日及扣款週期自動計算。</div>`+`<div class="field full"><label class="checkline"><input type="checkbox" name="reminderEnabled" ${item?.reminderEnabled?'checked':''}><span class="checkline-text">下次扣款提醒（App 開啟時檢查）</span></label></div>`+field('備註','note','選填','textarea',item?.note||''),async fd=>{const name=String(fd.get('name')||'').trim(),startDate=fd.get('startDate')||today(),endDate=fd.get('endDate')||'';if(endDate&&endDate<startDate){alert('取消日期不得早於開始日期');throw new Error('日期錯誤');}const vals={name,price:Math.max(0,Number(fd.get('price'))||0),currency:fd.get('currency')||'TWD',billingCycle:fd.get('billingCycle')||'year',startDate,endDate,reminderEnabled:fd.get('reminderEnabled')==='on',note:fd.get('note')||''};if(item)Object.assign(item,vals);else data.subscriptions.push({id:uid(),...vals});});$('#modalForm').classList.add('subscription-form');$('#modalForm textarea[name=note]').rows=2;}
-  function more(){return serviceTiles(`<div class="section-head"><h2>更多功能</h2></div><div class="grid" style="margin-bottom:12px"><button class="tile" data-tab="money" style="grid-column:1/-1"><span class="emoji">🐾</span><strong>Money 養成</strong><small>完成今日習慣，讓 Money 成長、升級、點技能</small></button></div>${orderControls()}<div class="grid sortable-grid ${!orderLocked?'gf-order-mode':''}" data-sort-grid="services"><button class="tile" data-tab="tasks"><span class="emoji">✓</span><strong>待辦事項</strong><small>規劃待辦</small></button><button class="tile" data-tab="journal"><span class="emoji">▤</span><strong>生活紀錄</strong><small>撰寫、查閱、編輯與刪除日誌</small></button><button class="tile" data-tab="trips"><span class="emoji">⌁</span><strong>行前準備</strong><small>露營、登山、旅行</small></button><button class="tile" data-tab="habits"><span class="emoji">◷</span><strong>習慣追蹤</strong><small>管理目標進度</small></button><button class="tile" data-tab="subscriptions"><span class="emoji">◇</span><strong>訂閱管理</strong><small>費用與扣款日期</small></button><button class="tile" data-tab="car"><span class="emoji">↗</span><strong>汽車管理</strong><small>保養、里程與支出</small></button><button class="tile" data-tab="reports"><span class="emoji">▥</span><strong>月報表</strong><small>每月紀錄摘要</small></button><button class="tile" data-tab="foods"><span class="emoji">🍽</span><strong>寵物支出</strong><small>貓砂、飼料、醫護與用品</small></button></div><div class="section-head"><h2>管理</h2></div><div class="grid"><button type="button" class="tile" data-tab="backupManagement"><span class="emoji">💾</span><strong>備份管理</strong><small>資料匯入匯出、Google 雲端備份</small></button><button type="button" class="tile" data-tab="notifications"><span class="emoji">🔔</span><strong>通知</strong><small>提醒與通知權限</small></button></div><div class="card"><h3>關於 Personal Secretary</h3><div class="subtle">第 71.1 版（Money 全擬真動畫） · 本機儲存，可選用 Firebase 免費雲端備份與還原，無廣告。</div></div>`);}
+  function more(){return serviceTiles(`<div class="section-head"><h2>更多功能</h2></div><div class="grid" style="margin-bottom:12px"><button class="tile" data-tab="money" style="grid-column:1/-1"><span class="emoji">🐾</span><strong>Money 養成</strong><small>完成今日習慣，讓 Money 成長、升級、點技能</small></button></div>${orderControls()}<div class="grid sortable-grid ${!orderLocked?'gf-order-mode':''}" data-sort-grid="services"><button class="tile" data-tab="tasks"><span class="emoji">✓</span><strong>待辦事項</strong><small>規劃待辦</small></button><button class="tile" data-tab="journal"><span class="emoji">▤</span><strong>生活紀錄</strong><small>撰寫、查閱、編輯與刪除日誌</small></button><button class="tile" data-tab="trips"><span class="emoji">⌁</span><strong>行前準備</strong><small>露營、登山、旅行</small></button><button class="tile" data-tab="habits"><span class="emoji">◷</span><strong>習慣追蹤</strong><small>管理目標進度</small></button><button class="tile" data-tab="subscriptions"><span class="emoji">◇</span><strong>訂閱管理</strong><small>費用與扣款日期</small></button><button class="tile" data-tab="car"><span class="emoji">↗</span><strong>汽車管理</strong><small>保養、里程與支出</small></button><button class="tile" data-tab="reports"><span class="emoji">▥</span><strong>月報表</strong><small>每月紀錄摘要</small></button><button class="tile" data-tab="foods"><span class="emoji">🍽</span><strong>寵物支出</strong><small>貓砂、飼料、醫護與用品</small></button></div><div class="section-head"><h2>管理</h2></div><div class="grid"><button type="button" class="tile" data-tab="backupManagement"><span class="emoji">💾</span><strong>備份管理</strong><small>資料匯入匯出、Google 雲端備份</small></button><button type="button" class="tile" data-tab="notifications"><span class="emoji">🔔</span><strong>通知</strong><small>提醒與通知權限</small></button></div><div class="card"><h3>關於 Personal Secretary</h3><div class="subtle">第 72.0 版（Money 全擬真動畫） · 本機儲存，可選用 Firebase 免費雲端備份與還原，無廣告。</div></div>`);}
   function setupSortableTiles(){
     if(currentTab!=='more')return;
     const grid=document.querySelector('#view .sortable-grid');if(!grid)return;
@@ -1775,7 +1793,7 @@
   const firebaseConfigKey='ps-firebase-config';
   let firebaseConfigText=(()=>{try{return localStorage.getItem(firebaseConfigKey)||'';}catch(e){return '';}})();
   let firebaseAuth=null,firebaseStore=null,firebaseBusy=false,firebaseLoginBusy=false,firebaseStatus='尚未連線',firebaseUser=null;
-  function backupPayload(){ensureMoneyPet();return {app:'Personal Secretary',version:71.1,exportedAt:new Date().toISOString(),data,serviceVisibility,customIcons,serviceOrder,settingsOrder,orderLocked};}
+  function backupPayload(){ensureMoneyPet();return {app:'Personal Secretary',version:72.0,exportedAt:new Date().toISOString(),data,serviceVisibility,customIcons,serviceOrder,settingsOrder,orderLocked};}
   function firebaseCloudPanel(){return `<section class="card google-cloud-panel"><h3>Google 帳號 · 免費雲端備份</h3><p class="subtle">使用 Firebase Spark 免費方案。平常資料仍儲存在本機，只有按「備份到雲端」才上傳。換手機時使用相同 Google 帳號登入並按「從雲端還原」。需要網路連線。</p><div class="field"><label for="firebaseConfig">Firebase 網頁設定（首次設定；貼上 Firebase config JSON）</label><textarea id="firebaseConfig" rows="5" spellcheck="false" placeholder='{"apiKey":"...","authDomain":"...","projectId":"...","appId":"..."}'>${escapeHTML(firebaseConfigText)}</textarea></div><p class="subtle">在 Firebase 建立 Spark 免費專案、啟用 Authentication 的 Google 登入及 Cloud Firestore，並設定 Firestore 安全規則。設定值不是密碼，勿貼入私密金鑰。首次設定需在 Firebase 控制台完成，無須提供付款資訊。</p><div class="row"><button class="btn" data-action="firebase-connect" type="button">使用 Google 登入</button><button class="btn" data-action="firebase-disconnect" type="button">登出</button></div><div class="row"><button class="btn primary" data-action="firebase-backup" type="button">備份到雲端</button><button class="btn" data-action="firebase-restore" type="button">從雲端還原</button></div><div class="cloud-status" role="status">${escapeHTML(firebaseStatus)}${firebaseUser?' · '+escapeHTML(firebaseUser.email||'已登入'):''}</div><p class="subtle">每次備份會取代上一份雲端備份。還原前會顯示備份時間及覆蓋確認。圖片較多時備份時間可能較長；請等待完成提示。iPhone 主畫面 APP 第一次可能需先準備登入元件，再按一次登入；若授權後仍未登入，請查看顯示的錯誤代碼。Safari 與桌面 APP 的登入狀態可能互不共用。</p></section>`;}
   function firebaseMessage(message){firebaseStatus=message;const status=$('#view .cloud-status');if(status)status.textContent=message+(firebaseUser?' · '+(firebaseUser.email||'已登入'):'');}
   function saveFirebaseConfig(){const input=$('#firebaseConfig');if(input){firebaseConfigText=input.value.trim();try{localStorage.setItem(firebaseConfigKey,firebaseConfigText);}catch(e){}}}
